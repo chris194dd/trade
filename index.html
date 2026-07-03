@@ -1316,6 +1316,10 @@
                         <label>Gebühr (€)</label>
                         <input type="number" step="any" id="formFee" value="0">
                     </div>
+                    <div id="formBonusWrap" style="display:none;">
+                        <label>Bonus / Prämie (€)</label>
+                        <input type="number" step="any" id="formBonus" value="0" placeholder="z.B. Sparplan-Prämie">
+                    </div>
                     <div class="full" id="formAccountWrap" style="display:none;">
                         <label>Zugehörigkeit</label>
                         <input id="formAccount" placeholder="z.B. Anlagekonto">
@@ -6926,6 +6930,7 @@
                 price: a.price || '',
                 amount: a.amount || '',
                 fee: a.fee || 0,
+                bonus: a.bonus || 0,
                 tax: a.tax || 0,
                 splitFactor: a.splitFactor || '',
                 splitRatio: a.splitRatio || '',
@@ -6942,7 +6947,7 @@
             ['isin', 'name', 'wkn', 'symbol', 'art', 'lastPrice', 'lastPriceSource']);
             await new Promise(r => setTimeout(r, 300));
             downloadCSV('depot_aktivitaeten_' + new Date().toISOString().slice(0, 10) + '.csv', activities,
-            ['type', 'date', 'isin', 'shares', 'price', 'amount', 'fee', 'tax', 'splitFactor', 'splitRatio', 'note']);
+            ['type', 'date', 'isin', 'shares', 'price', 'amount', 'fee', 'bonus', 'tax', 'splitFactor', 'splitRatio', 'note']);
             await new Promise(r => setTimeout(r, 300));
             downloadCSV('depot_kosten_' + new Date().toISOString().slice(0, 10) + '.csv', costs,
             ['date', 'amount', 'isin', 'account', 'note']);
@@ -6967,11 +6972,12 @@
             for (const a of acts) {
                 const p = ensure(a.isin);
                 if (a.type === 'buy') {
+                    const netCost = a.amount + (a.fee || 0) - (a.bonus || 0);
                     p.shares += a.shares;
-                    p.invested += a.amount + (a.fee || 0);
-                    p.totalBuyVolume += a.amount + (a.fee || 0);
+                    p.invested += netCost;
+                    p.totalBuyVolume += netCost;
                     detailsByActId[a.id] = {
-                        einkaufswert: a.amount + (a.fee || 0),
+                        einkaufswert: netCost,
                         kurswert: a.price
                     };
                 } else if (a.type === 'sell') {
@@ -7072,7 +7078,7 @@
                 if (a.type === 'buy')
                     flows.push({
                         date: a.date,
-                        amount: -(a.amount + (a.fee || 0))
+                        amount: -(a.amount + (a.fee || 0) - (a.bonus || 0))
                     });
                 else if (a.type === 'sell')
                     flows.push({
@@ -7109,7 +7115,7 @@
                 if (a.type === 'buy')
                     flows.push({
                         date: a.date,
-                        amount: -(a.amount + (a.fee || 0))
+                        amount: -(a.amount + (a.fee || 0) - (a.bonus || 0))
                     });
                 else if (a.type === 'sell')
                     flows.push({
@@ -7126,7 +7132,7 @@
                 flows.push({
                     date: c.date,
                     amount: c.amount
-                }); // costs are negative amounts
+                });
             }
             const p = computePositions()[isin];
             const price = state.prices[isin]?.price;
@@ -8626,12 +8632,13 @@
             let amount,
                 meta;
             if (a.type === 'buy' || a.type === 'sell') {
-                const displayAmt = a.type === 'buy' ? a.amount + (a.fee || 0) : a.amount - (a.fee || 0);
+                const displayAmt = a.type === 'buy' ? a.amount + (a.fee || 0) - (a.bonus || 0) : a.amount - (a.fee || 0);
                 amount = (a.type === 'buy' ? '−' : '+') + fmtEUR(Math.abs(displayAmt));
+                const bonusHtml = (a.bonus && a.bonus > 0) ? ` · Bonus −${fmtEUR(a.bonus)}` : '';
                 const kurswert = detail?.kurswert != null ? fmtEUR(detail.kurswert) : fmtEUR(a.price);
                 const einkaufswert = detail?.einkaufswert != null ? fmtEUR(detail.einkaufswert) : '—';
                 const wertLabel = a.type === 'sell' ? 'Verkaufskurs' : 'Kaufkurs';
-                meta = `${fmtNum(a.shares)} Stk · ${wertLabel} ${kurswert} · Einkaufswert ${einkaufswert}`;
+                meta = `${fmtNum(a.shares)} Stk · ${wertLabel} ${kurswert} · Einkaufswert ${einkaufswert}${bonusHtml}`;
             } else if (a.type === 'dividend') {
                 amount = '+' + fmtEUR(a.amount);
                 meta = 'Dividende';
@@ -8854,6 +8861,7 @@
                 price: true,
                 amount: true,
                 fee: true,
+                bonus: true,
                 account: false,
                 split: false
             },
@@ -8863,6 +8871,7 @@
                 price: true,
                 amount: true,
                 fee: true,
+                bonus: false,
                 account: false,
                 split: false
             },
@@ -8872,6 +8881,7 @@
                 price: false,
                 amount: true,
                 fee: false,
+                bonus: false,
                 account: false,
                 split: false
             },
@@ -8881,6 +8891,7 @@
                 price: false,
                 amount: true,
                 fee: false,
+                bonus: false,
                 account: true,
                 split: false
             },
@@ -8890,6 +8901,7 @@
                 price: false,
                 amount: false,
                 fee: false,
+                bonus: false,
                 account: false,
                 split: true
             },
@@ -8902,6 +8914,7 @@
             document.getElementById('formPriceWrap').style.display = f.price ? 'block' : 'none';
             document.getElementById('formAmountWrap').style.display = f.amount ? 'block' : 'none';
             document.getElementById('formFeeWrap').style.display = f.fee ? 'block' : 'none';
+            document.getElementById('formBonusWrap').style.display = f.bonus ? 'block' : 'none';
             document.getElementById('formAccountWrap').style.display = f.account ? 'block' : 'none';
             document.getElementById('formSplitWrap').style.display = f.split ? 'block' : 'none';
         }
@@ -8915,6 +8928,7 @@
             document.getElementById('formPrice').value = '';
             document.getElementById('formAmount').value = '';
             document.getElementById('formFee').value = '0';
+            document.getElementById('formBonus').value = '0';
             document.getElementById('formAccount').value = '';
             document.getElementById('formNote').value = '';
             document.getElementById('formSplitRatio').value = '';
@@ -8942,6 +8956,7 @@
             document.getElementById('formPrice').value = a.price ?? '';
             document.getElementById('formAmount').value = a.type === 'cost' ? Math.abs(a.amount) : (a.amount ?? '');
             document.getElementById('formFee').value = a.fee ?? 0;
+            document.getElementById('formBonus').value = a.bonus ?? 0;
             document.getElementById('formAccount').value = a.account || '';
             document.getElementById('formNote').value = a.note || '';
             if (a.type === 'split') {
@@ -8975,6 +8990,11 @@
                 doc.amount = parseFloat(document.getElementById('formAmount').value || 0);
             if (typeFieldMap[type].fee)
                 doc.fee = parseFloat(document.getElementById('formFee').value || 0);
+            if (typeFieldMap[type].bonus) {
+                const b = parseFloat(document.getElementById('formBonus').value || 0);
+                if (b > 0)
+                    doc.bonus = b;
+            }
             if (typeFieldMap[type].account)
                 doc.account = document.getElementById('formAccount').value || '';
             if (typeFieldMap[type].split) {
