@@ -1029,6 +1029,17 @@
         </div>
     </div>
 
+    <div id="loadingScreen" style="display:none; position:fixed; inset:0; background:var(--bg); z-index:90; align-items:center; justify-content:center; flex-direction:column; gap:14px;">
+        <div style="width:36px; height:36px; border:3px solid var(--border); border-top-color:var(--fg); border-radius:50%; animation:spin .8s linear infinite;"></div>
+        <div class="small muted">Lade Daten…</div>
+    </div>
+    <style>
+    @keyframes spin {
+        to {
+            transform: rotate(360deg);
+        }
+    }
+    </style>
     <div id="appRoot" style="display:none;">
 
         <header class="top">
@@ -1049,6 +1060,8 @@
                 <button data-view="dashboard" class="active">Übersicht</button>
                 <button data-view="positions">Wertpapiere</button>
                 <button data-view="activities">Aktivitäten</button>
+                <button data-view="dividends">Dividenden</button>
+                <button data-view="yearly">Jahresbilanz</button>
                 <button data-view="prices">Kurswerte</button>
                 <button data-view="history">Verlauf</button>
                 <button data-view="settings">Einstellungen</button>
@@ -1119,6 +1132,16 @@
                 </div>
                 <p class="small muted" style="margin-top:-6px;">Klick auf eine Buchung, um sie zu bearbeiten oder zu löschen.</p>
                 <div class="card" id="activitiesList"></div>
+            </section>
+
+            <section class="view" id="view-dividends">
+                <h2 class="section-title">Dividenden</h2>
+                <div id="dividendsContent"></div>
+            </section>
+
+            <section class="view" id="view-yearly">
+                <h2 class="section-title">Jahresbilanz</h2>
+                <div id="yearlyContent"></div>
             </section>
 
             <section class="view" id="view-prices">
@@ -1296,6 +1319,10 @@
                     <div class="full" id="formAccountWrap" style="display:none;">
                         <label>Zugehörigkeit</label>
                         <input id="formAccount" placeholder="z.B. Anlagekonto">
+                    </div>
+                    <div class="full">
+                        <label>Notiz (optional)</label>
+                        <input id="formNote" placeholder="z.B. Sparplan, außerbörslich, Steueroptimierung…">
                     </div>
                     <div class="full" id="formSplitWrap" style="display:none;">
                         <div style="background:var(--soft); border-radius:10px; padding:12px 14px; font-size:13px; margin-bottom:10px;">
@@ -6698,7 +6725,8 @@
             securities: [],
             activities: [],
             costs: [],
-            prices: {}
+            prices: {},
+            _ledger: null
         };
         let positionsSort = {
             key: 'name',
@@ -6738,10 +6766,14 @@
         auth.onAuthStateChanged(user => {
             if (user) {
                 document.getElementById('loginScreen').style.display = 'none';
-                document.getElementById('appRoot').style.display = '';
-                loadAll();
+                document.getElementById('loadingScreen').style.display = 'flex';
+                loadAll().then(() => {
+                    document.getElementById('loadingScreen').style.display = 'none';
+                    document.getElementById('appRoot').style.display = '';
+                });
             } else {
                 document.getElementById('loginScreen').style.display = 'flex';
+                document.getElementById('loadingScreen').style.display = 'none';
                 document.getElementById('appRoot').style.display = 'none';
             }
         });
@@ -6793,6 +6825,7 @@
                     ...d.data(),
                     type: 'cost'
                 }));
+                state._ledger = null; // invalidate cache
                 state.prices = {};
                 for (const s of state.securities) {
                     if (s.lastPrice != null) {
@@ -6875,16 +6908,51 @@
             URL.revokeObjectURL(url);
         }
         async function exportAllCSV() {
-            downloadCSV('wertpapiere.csv', state.securities, ['isin', 'name', 'wkn', 'symbol', 'art', 'lastPrice', 'lastPriceSource']);
-            await new Promise(r => setTimeout(r, 250));
-            downloadCSV('aktivitaeten.csv', state.activities, ['id', 'type', 'date', 'isin', 'shares', 'price', 'amount', 'fee', 'tax']);
-            await new Promise(r => setTimeout(r, 250));
-            downloadCSV('depotkosten.csv', state.costs, ['id', 'date', 'amount', 'account', 'isin']);
+            // Clean export: no internal Firebase IDs, consistent column order
+            const securities = state.securities.map(s => ({
+                isin: s.isin,
+                name: s.name,
+                wkn: s.wkn || '',
+                symbol: s.symbol || '',
+                art: s.art || '',
+                lastPrice: s.lastPrice || '',
+                lastPriceSource: s.lastPriceSource || '',
+            }));
+            const activities = state.activities.map(a => ({
+                type: a.type,
+                date: a.date,
+                isin: a.isin || '',
+                shares: a.shares || '',
+                price: a.price || '',
+                amount: a.amount || '',
+                fee: a.fee || 0,
+                tax: a.tax || 0,
+                splitFactor: a.splitFactor || '',
+                splitRatio: a.splitRatio || '',
+                note: a.note || '',
+            }));
+            const costs = state.costs.map(c => ({
+                date: c.date,
+                amount: c.amount,
+                isin: c.isin || '',
+                account: c.account || '',
+                note: c.note || '',
+            }));
+            downloadCSV('depot_wertpapiere_' + new Date().toISOString().slice(0, 10) + '.csv', securities,
+            ['isin', 'name', 'wkn', 'symbol', 'art', 'lastPrice', 'lastPriceSource']);
+            await new Promise(r => setTimeout(r, 300));
+            downloadCSV('depot_aktivitaeten_' + new Date().toISOString().slice(0, 10) + '.csv', activities,
+            ['type', 'date', 'isin', 'shares', 'price', 'amount', 'fee', 'tax', 'splitFactor', 'splitRatio', 'note']);
+            await new Promise(r => setTimeout(r, 300));
+            downloadCSV('depot_kosten_' + new Date().toISOString().slice(0, 10) + '.csv', costs,
+            ['date', 'amount', 'isin', 'account', 'note']);
         }
         document.getElementById('exportBtn').addEventListener('click', exportAllCSV);
 
         /* ---------- Performance engine (Durchschnittskosten-Methode) ---------- */
         function computeLedger(asOfDate) {
+            if (!asOfDate && state._ledger)
+                return state._ledger;
             const acts = state.activities.filter(a => !asOfDate || a.date <= asOfDate).slice().sort((a, b) => a.date.localeCompare(b.date));
             const pos = {};
             const detailsByActId = {};
@@ -6929,9 +6997,6 @@
                         kurswert: null
                     };
                 } else if (a.type === 'split') {
-                    // Reverse split (Aktienzusammenlegung): Bestand ÷ Faktor, Kostenbasis bleibt gleich
-                    // Normaler Split: Bestand × Faktor, Kostenbasis bleibt gleich
-                    // a.splitFactor: z.B. 0.1 für 10:1 Reverse Split, 2 für 1:2 normalen Split
                     if (a.splitFactor && a.splitFactor > 0) {
                         p.shares = p.shares * a.splitFactor;
                         if (p.shares < 1e-9)
@@ -6943,10 +7008,13 @@
                     };
                 }
             }
-            return {
+            const result = {
                 positions: pos,
                 detailsByActId
             };
+            if (!asOfDate)
+                state._ledger = result;
+            return result;
         }
         function computePositions(asOfDate) {
             return computeLedger(asOfDate).positions;
@@ -7299,7 +7367,7 @@
     <div class="hero" style="margin-bottom:14px;">${tiles}</div>
     <div class="chartbox">${sparklineSVG(chartPoints)}</div>
     ${note ? `<div class="small muted" style="margin-top:8px;">${note}</div>` : ''}
-    <div class="small muted" style="margin-top:6px;">Vereinfachung: berücksichtigt nur aktuell gehaltene Positionen über deren Kursverlauf, keine zwischenzeitlich verkauften Positionen.</div>
+    <div class="small muted" style="margin-top:6px;">Vereinfachung: berücksichtigt nur aktuell gehaltene Positionen über deren Kursverlauf, keine zwischenzeitlich verkauften Positionen. ⚠️ Fremdwährungspositionen (z.B. USD, NOK, SEK, HKD) werden <strong>ohne Währungsumrechnung</strong> dargestellt – die Prozentangaben dieser Positionen sind daher nur bedingt mit EUR-Positionen vergleichbar.</div>
   `
 
             ;
@@ -7404,12 +7472,18 @@
             document.getElementById('priceStatusText').textContent = 'Aktualisiere…';
             let ok = 0,
                 fail = 0;
-            for (const sec of state.securities) {
-                const r = await refreshOnePrice(sec.isin);
-                if (r && r.price)
-                    ok++;
-                else
-                    fail++;
+            const CONCURRENCY = 5;
+            const secs = [...state.securities];
+            for (let i = 0; i < secs.length; i += CONCURRENCY) {
+                const batch = secs.slice(i, i + CONCURRENCY);
+                const results = await Promise.all(batch.map(sec => refreshOnePrice(sec.isin)));
+                results.forEach(r => {
+                    if (r && r.price)
+                        ok++;
+                    else
+                        fail++;
+                });
+                document.getElementById('priceStatusText').textContent = `Aktualisiere… ${Math.min(i + CONCURRENCY, secs.length)}/${secs.length}`;
             }
             document.getElementById('priceStatusText').textContent = `${ok} Kurse aktualisiert${fail ? ', ' + fail + ' nicht verfügbar (bitte manuell eintragen)' : ''}.`;
             btn.disabled = false;
@@ -7425,11 +7499,13 @@
                     hour: '2-digit',
                     minute: '2-digit'
                 }) : '—';
+                const stale = p?.at && (Date.now() - p.at) > 24 * 3600 * 1000;
+                const staleBadge = stale ? ' <span class="pricebadge" style="border-color:#D98C2B; color:#D98C2B;">veraltet</span>' : '';
                 return `<div class="pricerow">
       <div><div class="pname">${s.name}</div><div class="pisin">${s.isin}${s.symbol ? (' · ' + s.symbol) : ''}</div></div>
       <input type="number" step="any" class="priceInput" data-isin="${s.isin}" value="${p ? p.price : ''}" placeholder="Kurs €">
       <button class="btn ghost small fetchOneBtn" data-isin="${s.isin}">Abrufen</button>
-      <div class="small muted">${p ? (p.source + ' · ' + stamp) : 'noch kein Kurs'}
+      <div class="small muted">${p ? (p.source + ' · ' + stamp + staleBadge) : 'noch kein Kurs'}
         <button class="findbtn" data-find-isin="${s.isin}">Kürzel finden</button>
         <button class="findbtn" data-edit-isin="${s.isin}">Bearbeiten</button>
       </div>
@@ -7488,47 +7564,43 @@
 
         /* ---------- Investitionsverlauf (transaction-based, no external data needed) ---------- */
         function buildInvestitionTimeline() {
-            // Gather all buy/sell events sorted by date
-            const events = [];
-            for (const a of state.activities) {
-                if (a.type === 'buy')
-                    events.push({
-                        date: a.date,
-                        delta: a.amount + (a.fee || 0)
-                    });
-                else if (a.type === 'sell') {
-                    // Reduce invested by the cost basis of sold shares (avg cost method)
-                    // We approximate by computing avg cost up to this point
-                    const pos = computePositions(a.date);
-                    const p = pos[a.isin];
-                    const avgCost = p && p.shares > 0 ? p.invested / p.shares : 0;
-                    events.push({
-                        date: a.date,
-                        delta: -(avgCost * Math.min(a.shares, p?.shares || 0))
-                    });
-                }
-            }
-            events.sort((a, b) => a.date.localeCompare(b.date));
-
-            // Build cumulative timeline – one point per day with a transaction
-            const seen = {};
-            const points = [];
-            let cumulative = 0;
-            for (const e of events) {
-                cumulative += e.delta;
-                seen[e.date] = (seen[e.date] || 0) + e.delta;
-            }
-
-            // Rebuild cleanly: one data point per unique date
-            cumulative = 0;
+            const acts = state.activities.slice().sort((a, b) => a.date.localeCompare(b.date));
+            const posShares = {},
+                posInvested = {};
             const byDate = {};
-            for (const e of events)
-                byDate[e.date] = (byDate[e.date] || 0) + e.delta;
+            for (const a of acts) {
+                if (!posShares[a.isin]) {
+                    posShares[a.isin] = 0;
+                    posInvested[a.isin] = 0;
+                }
+                let delta = 0;
+                if (a.type === 'buy') {
+                    delta = a.amount + (a.fee || 0);
+                    posShares[a.isin] += a.shares;
+                    posInvested[a.isin] += delta;
+                } else if (a.type === 'sell') {
+                    const avgCost = posShares[a.isin] > 0 ? posInvested[a.isin] / posShares[a.isin] : 0;
+                    const sold = Math.min(a.shares, posShares[a.isin]);
+                    delta = -(avgCost * sold);
+                    posInvested[a.isin] += delta;
+                    posShares[a.isin] -= sold;
+                    if (posShares[a.isin] < 1e-9) {
+                        posShares[a.isin] = 0;
+                        posInvested[a.isin] = 0;
+                    }
+                } else if (a.type === 'split' && a.splitFactor) {
+                    posShares[a.isin] = (posShares[a.isin] || 0) * a.splitFactor;
+                }
+                if (delta !== 0)
+                    byDate[a.date] = (byDate[a.date] || 0) + delta;
+            }
+            let cum = 0;
+            const points = [];
             for (const date of Object.keys(byDate).sort()) {
-                cumulative += byDate[date];
+                cum += byDate[date];
                 points.push({
                     date,
-                    val: Math.max(cumulative, 0)
+                    val: Math.max(cum, 0)
                 });
             }
             return points;
@@ -7628,11 +7700,14 @@
 
 
         function renderAll() {
+            state._ledger = null; // always invalidate cache before full render
             renderDashboard();
             renderPositions();
             renderActivities();
             renderPricesPage();
             renderSettingsExtras();
+            renderDividends();
+            renderYearly();
             populateSelects();
             renderInvestitionsverlauf();
             if (document.getElementById('performanceContent').dataset.loaded === '1')
@@ -7765,6 +7840,239 @@
 
             ;
             document.querySelectorAll('#allocationCard .namelink').forEach(el => el.addEventListener('click', () => openDetail(el.dataset.isin)));
+        }
+
+        /* ---------- Dividenden-Dashboard ---------- */
+        function renderDividends() {
+            const el = document.getElementById('dividendsContent');
+            if (!el)
+                return;
+            const acts = state.activities.filter(a => a.type === 'dividend').sort((a, b) => b.date.localeCompare(a.date));
+            if (!acts.length) {
+                el.innerHTML = '<div class="empty"><div class="big">Noch keine Dividenden erfasst.</div></div>';
+                return;
+            }
+
+            // Totals
+            const total = acts.reduce((s, a) => s + a.amount, 0);
+            const byIsin = {};
+            acts.forEach(a => {
+                byIsin[a.isin] = (byIsin[a.isin] || 0) + a.amount;
+            });
+
+            // By year
+            const byYear = {};
+            acts.forEach(a => {
+                const y = a.date.slice(0, 4);
+                byYear[y] = (byYear[y] || 0) + a.amount;
+            });
+            const years = Object.keys(byYear).sort().reverse();
+
+            // Dividend yield per security (vs current price)
+            const pos = computePositions();
+            const yieldRows = Object.entries(byIsin).sort((a, b) => b[1] - a[1]).map(([isin, sum]) => {
+                const sec = secByIsin(isin);
+                const price = state.prices[isin]?.price;
+                const p = pos[isin];
+                const invested = p ? p.invested : 0;
+                const yieldPct = invested > 0 ? sum / invested * 100 : null;
+                const perShare = p && p.shares > 1e-9 ? sum / p.shares : null; // historic total per share held
+                return {
+                    isin,
+                    sec,
+                    sum,
+                    yieldPct,
+                    perShare,
+                    price
+                };
+            });
+
+            // Expected next dividends (avg of last 2 payments per security, as estimate)
+            const expected = [];
+            Object.keys(byIsin).forEach(isin => {
+                const payments = acts.filter(a => a.isin === isin).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 4);
+                if (payments.length >= 2) {
+                    const avgPayment = payments.reduce((s, p) => s + p.amount, 0) / payments.length;
+                    const sec = secByIsin(isin);
+                    const p = pos[isin];
+                    if (p && p.shares > 1e-9)
+                        expected.push({
+                            isin,
+                            sec,
+                            avgPayment,
+                            shares: p.shares,
+                            lastDate: payments[0].date
+                        });
+                }
+            });
+            expected.sort((a, b) => b.avgPayment - a.avgPayment);
+
+            el.innerHTML = `
+    <div class="hero" style="margin-bottom:16px;">
+      <div class="stat"><div class="label">Dividenden gesamt</div><div class="value">${
+            fmtEUR(total)}</div></div>
+      <div class="stat"><div class="label">Zahlungen gesamt</div><div class="value">${acts.length}</div></div>
+      <div class="stat"><div class="label">Aktien mit Dividenden</div><div class="value">${Object.keys(byIsin).length}</div></div>
+      <div class="stat"><div class="label">Ø pro Jahr</div><div class="value">${fmtEUR(total / Math.max(years.length, 1))}</div></div>
+    </div>
+
+    <h2 class="section-title">Dividenden nach Jahr</h2>
+    <div class="card tablewrap"><table class="ledger">
+      <tr><th style="text-align:left">Jahr</th><th>Zahlungen</th><th>Summe</th></tr>
+      ${
+
+
+
+
+            years.map(y => `<tr>
+        <td class="name">${y}</td>
+        <td>${acts.filter(a => a.date.startsWith(y)).length}</td>
+        <td style="font-family:var(--mono)">${fmtEUR(byYear[y])}</td>
+      </tr>`).join('')}
+    </table></div>
+
+    <h2 class="section-title">Dividendenrendite nach Wertpapier</h2>
+    <div class="card tablewrap"><table class="ledger">
+      <tr><th style="text-align:left">Wertpapier</th><th>Gesamt erhalten</th><th>Rendite auf Ø Invest</th></tr>
+      ${
+
+
+
+
+            yieldRows.map(r => `<tr>
+        <td class="name"><span class="namelink" data-isin="${r.isin}">${r.sec?.name || r.isin}</span></td>
+        <td>${fmtEUR(r.sum)}</td>
+        <td class="${r.yieldPct != null && r.yieldPct > 0 ? 'perf-pos' : ''}">${r.yieldPct != null ? fmtPct(r.yieldPct) : '—'}</td>
+      </tr>`).join('')}
+    </table></div>
+
+    ${
+
+            expected.length ? `<h2 class="section-title">Schätzung: nächste Ausschüttung</h2>
+    <div class="banner small">Grobe Schätzung auf Basis des Durchschnitts der letzten Zahlungen. Keine Garantie auf Zeitpunkt oder Höhe.</div>
+    <div class="card tablewrap"><table class="ledger">
+      <tr><th style="text-align:left">Wertpapier</th><th>Letzte Zahlung</th><th>Ø Zahlung</th></tr>
+      ${
+
+
+            expected.map(r => `<tr>
+        <td class="name"><span class="namelink" data-isin="${r.isin}">${r.sec?.name || r.isin}</span></td>
+        <td>${fmtDate(r.lastDate)}</td>
+        <td>${fmtEUR(r.avgPayment)}</td>
+      </tr>`).join('')}
+    </table></div>` : ''}
+
+    <h2 class="section-title">Alle Dividendenzahlungen</h2>
+    <div class="card">${
+
+            acts.map(a => {const sec = secByIsin(a.isin);return `<div class="activity-row" data-id="${a.id}" data-collection="${COL_ACT}">
+        <span class="tag dividend">Div.</span>
+        <span>${
+
+                sec?.name || a.isin}<span class="meta">${fmtDate(a.date)}${a.note ? ' · ' + a.note : ''}</span></span>
+        <span class="amt">+${fmtEUR(a.amount)}</span>
+      </div>`;}).join('')}</div>
+  `
+            ;
+            document.querySelectorAll('#dividendsContent .namelink').forEach(el => el.addEventListener('click', () => openDetail(el.dataset.isin)));
+            wireActivityRows('#dividendsContent');
+        }
+
+        /* ---------- Jahresbilanz ---------- */
+        function renderYearly() {
+            const el = document.getElementById('yearlyContent');
+            if (!el)
+                return;
+            const allActs = state.activities.slice().sort((a, b) => a.date.localeCompare(b.date));
+            if (!allActs.length) {
+                el.innerHTML = '<div class="empty"><div class="big">Noch keine Aktivitäten.</div></div>';
+                return;
+            }
+
+            const years = [...new Set(allActs.map(a => a.date.slice(0, 4)))].sort().reverse();
+            const costsByYear = {};
+            state.costs.forEach(c => {
+                const y = c.date.slice(0, 4);
+                costsByYear[y] = (costsByYear[y] || 0) + c.amount;
+            });
+
+            const rows = years.map(y => {
+                const yActs = allActs.filter(a => a.date.startsWith(y));
+                const bought = yActs.filter(a => a.type === 'buy').reduce((s, a) => s + (a.amount + (a.fee || 0)), 0);
+                const sold = yActs.filter(a => a.type === 'sell').reduce((s, a) => s + (a.amount - (a.fee || 0)), 0);
+                const dividends = yActs.filter(a => a.type === 'dividend').reduce((s, a) => s + a.amount, 0);
+                const costs = costsByYear[y] || 0;
+                const cashflow = sold + dividends + costs - bought;
+                const numBuys = yActs.filter(a => a.type === 'buy').length;
+                const numSells = yActs.filter(a => a.type === 'sell').length;
+                const numDivs = yActs.filter(a => a.type === 'dividend').length;
+                return {
+                    y,
+                    bought,
+                    sold,
+                    dividends,
+                    costs,
+                    cashflow,
+                    numBuys,
+                    numSells,
+                    numDivs
+                };
+            });
+
+            const totBought = rows.reduce((s, r) => s + r.bought, 0);
+            const totSold = rows.reduce((s, r) => s + r.sold, 0);
+            const totDiv = rows.reduce((s, r) => s + r.dividends, 0);
+            const totCosts = rows.reduce((s, r) => s + r.costs, 0);
+            const totCF = rows.reduce((s, r) => s + r.cashflow, 0);
+
+            el.innerHTML = `
+    <div class="card tablewrap">
+      <table class="ledger">
+        <tr>
+          <th style="text-align:left">Jahr</th>
+          <th>Käufe</th><th>Investiert</th>
+          <th>Verkäufe</th><th>Erlöse (netto)</th>
+          <th>Dividenden</th><th>Depotkosten</th>
+          <th>Cashflow</th>
+        </tr>
+        ${
+
+
+
+
+
+
+
+
+            rows.map(r => `<tr>
+          <td class="name">${r.y}</td>
+          <td>${r.numBuys}</td>
+          <td>${fmtEUR(r.bought)}</td>
+          <td>${r.numSells}</td>
+          <td>${fmtEUR(r.sold)}</td>
+          <td class="${r.dividends > 0 ? 'perf-pos' : ''}">${fmtEUR(r.dividends)}</td>
+          <td class="${r.costs < 0 ? 'perf-neg' : ''}">${fmtEUR(r.costs)}</td>
+          <td class="${perfClass(r.cashflow)}">${fmtEUR(r.cashflow)}</td>
+        </tr>`).join('')}
+        <tr class="totals">
+          <td>Gesamt</td>
+          <td></td><td>${
+
+            fmtEUR(totBought)}</td>
+          <td></td><td>${fmtEUR(totSold)}</td>
+          <td class="${totDiv > 0 ? 'perf-pos' : ''}">${fmtEUR(totDiv)}</td>
+          <td class="${totCosts < 0 ? 'perf-neg' : ''}">${fmtEUR(totCosts)}</td>
+          <td class="${perfClass(totCF)}">${fmtEUR(totCF)}</td>
+        </tr>
+      </table>
+    </div>
+    <div class="small muted" style="margin-top:8px;">Cashflow = Verkaufserlöse + Dividenden + Depotkosten − Investitionen. Positiv = mehr entnommen als investiert.</div>
+  `
+
+
+
+
+            ;
         }
 
         function renderDashboard() {
@@ -8164,10 +8472,14 @@
   </svg>`
             ;
         }
+        let state_detailIsin = null; // remember which detail page we came from
+
         function openDetail(isin) {
+            state_detailIsin = isin;
             document.querySelectorAll('nav.tabs button').forEach(b => b.classList.remove('active'));
             document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
             document.getElementById('view-detail').classList.add('active');
+            updateFab('detail');
             renderDetail(isin);
         }
         document.getElementById('detailBack').addEventListener('click', () => {
@@ -8331,10 +8643,11 @@
                 amount = fmtEUR(a.amount);
                 meta = a.account || 'Depotkosten';
             }
+            const noteHtml = a.note ? ` · <em>${a.note}</em>` : '';
             const collection = a.type === 'cost' ? COL_COST : COL_ACT;
             return `<div class="activity-row" data-id="${a.id}" data-collection="${collection}">
     <span class="tag ${a.type}">${typeLabel}</span>
-    <span>${sec ? sec.name : (a.account || 'Depotkosten')}<span class="meta">${fmtDate(a.date)} · ${meta}</span></span>
+    <span>${sec ? sec.name : (a.account || 'Depotkosten')}<span class="meta">${fmtDate(a.date)} · ${meta}${noteHtml}</span></span>
     <span class="amt">${amount}</span>
   </div>`
             ;
@@ -8344,7 +8657,11 @@
                 el.addEventListener('click', () => openEditActivity(el.dataset.id, el.dataset.collection));
             });
         }
-        function renderActivities() {
+        let activitiesPage = 0;
+        const ACTS_PER_PAGE = 50;
+        function renderActivities(resetPage) {
+            if (resetPage)
+                activitiesPage = 0;
             const typeFilter = document.getElementById('activityFilter').value;
             const secFilter = document.getElementById('activitySecurityFilter').value;
             const search = (document.getElementById('activitiesSearch').value || '').trim().toLowerCase();
@@ -8360,8 +8677,17 @@
                     return hay.includes(search);
                 });
             acts.sort((a, b) => b.date.localeCompare(a.date));
+            const total = acts.length;
+            const pages = Math.ceil(total / ACTS_PER_PAGE);
+            const page = acts.slice(activitiesPage * ACTS_PER_PAGE, (activitiesPage + 1) * ACTS_PER_PAGE);
             const ledger = computeLedger();
-            document.getElementById('activitiesList').innerHTML = acts.length ? acts.map(a => renderActivityRow(a, ledger.detailsByActId[a.id])).join('') :
+            const pagination = pages > 1 ? `<div class="row" style="justify-content:center; padding:12px 0 4px; gap:6px;">
+    <button class="btn ghost small" ${activitiesPage === 0 ? 'disabled' : ''} onclick="activitiesPage--;renderActivities()">← Zurück</button>
+    <span class="small muted">Seite ${activitiesPage + 1} von ${pages} · ${total} Einträge</span>
+    <button class="btn ghost small" ${activitiesPage >= pages - 1 ? 'disabled' : ''} onclick="activitiesPage++;renderActivities()">Weiter →</button>
+  </div>`
+            : '';
+            document.getElementById('activitiesList').innerHTML = total ? page.map(a => renderActivityRow(a, ledger.detailsByActId[a.id])).join('') + pagination :
             `<div class="empty">Keine Aktivitäten für diesen Filter.</div>`;
             wireActivityRows('#activitiesList');
         }
@@ -8468,7 +8794,7 @@
         <td>${fmtNum(r.p.shares)}</td>
         <td>${r.price ? fmtEUR(r.price) : '<span class="muted small">n/v</span>'}</td>
         <td>${r.nearest ? fmtDate(r.nearest.date) : '—'}</td>
-        <td>${r.nearest ? r.nearest.diffDays + ' Tage' : '—'}</td>
+        <td class="${r.nearest && r.nearest.diffDays > 30 ? 'perf-neg' : ''}" title="${r.nearest && r.nearest.diffDays > 30 ? 'Kurs liegt mehr als 30 Tage vom Stichtag entfernt – Wert nur grobe Näherung' : ''}">${r.nearest ? (r.nearest.diffDays + ' Tage' + (r.nearest.diffDays > 30 ? ' ⚠️' : '')) : '—'}</td>
         <td>${r.val !== null ? fmtEUR(r.val) : '—'}</td>
       </tr>`).join('')}
     </table></div>
@@ -8583,13 +8909,14 @@
             editingActivity = null;
             document.getElementById('modalTitle').textContent = 'Aktivität erfassen';
             document.getElementById('formDelete').style.display = 'none';
-            document.getElementById('formDate').value = new Date().toISOString().slice(0, 10);
+            document.getElementById('formDate').value = '';
             document.getElementById('formType').value = 'buy';
             document.getElementById('formShares').value = '';
             document.getElementById('formPrice').value = '';
             document.getElementById('formAmount').value = '';
             document.getElementById('formFee').value = '0';
             document.getElementById('formAccount').value = '';
+            document.getElementById('formNote').value = '';
             document.getElementById('formSplitRatio').value = '';
             document.getElementById('formSplitType').value = 'reverse';
             applyFormType();
@@ -8616,6 +8943,7 @@
             document.getElementById('formAmount').value = a.type === 'cost' ? Math.abs(a.amount) : (a.amount ?? '');
             document.getElementById('formFee').value = a.fee ?? 0;
             document.getElementById('formAccount').value = a.account || '';
+            document.getElementById('formNote').value = a.note || '';
             if (a.type === 'split') {
                 document.getElementById('formSplitRatio').value = a.splitRatio || '';
                 document.getElementById('formSplitType').value = a.splitType || 'reverse';
@@ -8661,6 +8989,9 @@
                 doc.splitType = splitType;
             }
             doc.tax = 0;
+            const noteVal = (document.getElementById('formNote').value || '').trim();
+            if (noteVal)
+                doc.note = noteVal;
             if (type === 'cost')
                 doc.amount = -Math.abs(doc.amount);
 
@@ -8689,6 +9020,8 @@
             }
             closeModal();
             await loadAll();
+            if (state_detailIsin)
+                openDetail(state_detailIsin);
         }
         async function deleteActivity() {
             if (!editingActivity)
@@ -8698,6 +9031,8 @@
             await db.collection(editingActivity.collection).doc(editingActivity.id).delete();
             closeModal();
             await loadAll();
+            if (state_detailIsin)
+                openDetail(state_detailIsin);
         }
         async function saveNewSecurity() {
             const isin = document.getElementById('newSecIsin').value.trim().toUpperCase();
@@ -8720,14 +9055,20 @@
         }
 
         /* ---------- Wiring ---------- */
+        const FAB_VIEWS = new Set(['dashboard', 'activities', 'positions', 'detail']);
+        function updateFab(view) {
+            document.getElementById('fabAdd').style.display = FAB_VIEWS.has(view) ? 'flex' : 'none';
+        }
         document.querySelectorAll('nav.tabs button').forEach(btn => {
             btn.addEventListener('click', () => {
                 document.querySelectorAll('nav.tabs button').forEach(b => b.classList.remove('active'));
                 document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
                 btn.classList.add('active');
                 document.getElementById('view-' + btn.dataset.view).classList.add('active');
+                updateFab(btn.dataset.view);
             });
         });
+        updateFab('dashboard');
         document.getElementById('fabAdd').addEventListener('click', openModal);
         document.getElementById('formCancel').addEventListener('click', closeModal);
         document.getElementById('formDelete').addEventListener('click', deleteActivity);
@@ -8753,9 +9094,9 @@
         document.getElementById('formPrice').addEventListener('input', autoCalcAmount);
         document.getElementById('importBtn').addEventListener('click', importSeed);
         document.getElementById('addSecBtn').addEventListener('click', saveNewSecurity);
-        document.getElementById('activityFilter').addEventListener('change', renderActivities);
-        document.getElementById('activitySecurityFilter').addEventListener('change', renderActivities);
-        document.getElementById('activitiesSearch').addEventListener('input', renderActivities);
+        document.getElementById('activityFilter').addEventListener('change', () => renderActivities(true));
+        document.getElementById('activitySecurityFilter').addEventListener('change', () => renderActivities(true));
+        document.getElementById('activitiesSearch').addEventListener('input', () => renderActivities(true));
         document.getElementById('calcHistoryBtn').addEventListener('click', calcHistory);
         document.getElementById('historyDate').value = new Date().toISOString().slice(0, 10);
         </script>
