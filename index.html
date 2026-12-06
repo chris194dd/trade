@@ -170,6 +170,9 @@ input[type=checkbox]{ width:auto; accent-color:var(--fg); }
 .pricerow .pname{ font-weight:600; font-size:13.5px; }
 .pricerow .pisin{ font-family:var(--mono); font-size:11px; color:var(--muted); }
 .pricerow input{ padding:6px 8px; font-size:13px; }
+.ssrow{ display:grid; grid-template-columns:24px 1fr 120px; gap:10px; align-items:center; padding:8px 4px; border-bottom:1px solid var(--border); font-size:13.5px; }
+.ssrow:last-child{ border-bottom:none; }
+.ssrow input[type=number]{ padding:6px 8px; font-size:13px; }
 
 /* Responsive card tables */
 @media (max-width:700px){
@@ -305,10 +308,22 @@ input[type=checkbox]{ width:auto; accent-color:var(--fg); }
 
   <section class="view" id="view-prices">
     <h2 class="section-title">Kurswerte</h2>
-    <p class="small muted" style="margin-top:-6px;">Diese Kurse sind die Berechnungsgrundlage für Übersicht, Wertpapiere und Aktivitäten. Nicht abrufbare Werte kannst du hier manuell eintragen.</p>
+    <p class="small muted" style="margin-top:-6px;">Diese Kurse sind die Berechnungsgrundlage für Übersicht, Wertpapiere und Aktivitäten. Nicht abrufbare Werte kannst du hier manuell eintragen oder per Screenshot deiner Aktien-App einlesen.</p>
     <div class="row" style="margin:12px 0;">
       <button class="btn" id="refreshAllPricesBtn">Alle Kurse abrufen</button>
+      <button class="btn ghost" id="screenshotBtn">📷 Screenshot einlesen</button>
+      <input type="file" id="screenshotInput" accept="image/*" style="display:none;">
       <span class="small muted" id="priceStatusText"></span>
+    </div>
+    <div class="card" id="screenshotPreviewCard" style="display:none;">
+      <div class="row" style="justify-content:space-between; margin-bottom:6px;">
+        <strong>Erkannte Kurse – bitte prüfen und bestätigen</strong>
+        <button class="btn ghost small" id="screenshotCancelBtn">Abbrechen</button>
+      </div>
+      <p class="small muted" style="margin:0 0 8px;">Das Bild wird nur lokal in deinem Browser ausgewertet und nicht hochgeladen. Die Apple-Aktien-App zeigt Kurse in der Börsenwährung – bei Fremdwährungswerten (SEK, NOK, HKD, USD …) bitte vor dem Übernehmen in € umrechnen.</p>
+      <div id="screenshotResults"></div>
+      <details style="margin-top:10px;"><summary class="small muted" style="cursor:pointer;">Erkannten Rohtext anzeigen</summary><pre id="screenshotRaw" class="small" style="white-space:pre-wrap; max-height:200px; overflow:auto;"></pre></details>
+      <button class="btn" id="screenshotConfirmBtn" style="margin-top:12px;">Ausgewählte Kurse übernehmen</button>
     </div>
     <div class="card" id="pricesList"></div>
   </section>
@@ -941,6 +956,206 @@ function renderPricesPage(){
   document.querySelectorAll('#pricesList .findbtn[data-edit-isin]').forEach(el=> el.addEventListener('click', ()=>openSecurityEdit(el.dataset.editIsin)));
 }
 document.getElementById('refreshAllPricesBtn').addEventListener('click', refreshAllPricesPage);
+
+/* ---------- Screenshot-Import (Texterkennung lokal im Browser, kostenlos, ohne API-Key) ---------- */
+/*OCR-START*/
+const OCR_STOPWORDS = new Set(['ag','se','na','on','inhaberaktien','inhaber','aktien','aktie','sa','nv','corp','inc','ltd','co','plc','vna','akt','class','group','holding','holdings','the','fonds','fund','inv','ucits','etf','eur','usd','chf','sk','nk','ord','shs','reg','acc','dist']);
+const OCR_FX_PREFIXES = new Set(['SE','NO','KY','CN','HK','JP','AU','US','GB','CH','DK','CA']);
+function ocrNorm(s){ return String(s||'').toLowerCase().replace(/[^a-z0-9äöüß]/g,''); }
+function ocrNameTokens(sec){
+  return String(sec.name||'').split(/[\s\-\/,]+/).map(ocrNorm).filter(t=>t.length>=3 && !OCR_STOPWORDS.has(t) && !/^\d+$/.test(t));
+}
+function ocrKeys(sec){
+  const keys = [];
+  if(sec.isin) keys.push({k:ocrNorm(sec.isin), w:3});
+  if(sec.wkn) keys.push({k:ocrNorm(sec.wkn), w:3});
+  if(sec.symbol){ const base = String(sec.symbol).split('.')[0]; if(base.length>=2) keys.push({k:ocrNorm(base), w:2}); }
+  const nt = ocrNameTokens(sec)[0];
+  if(nt) keys.push({k:nt, w:1.5});
+  return keys.filter(x=>x.k);
+}
+// Wandelt Texte wie "185,20", "1.234,56" oder "2,366" in Zahlen um; nur Werte mit Dezimalstellen gelten als Kurs
+function parsePriceToken(t){
+  let s = String(t||'').replace(/[€$£\s]/g,'');
+  if(!/^[0-9OoIl.,]+$/.test(s)) return null;
+  s = s.replace(/[Oo]/g,'0').replace(/[Il]/g,'1');
+  if(!/\d/.test(s)) return null;
+  const lastDot = s.lastIndexOf('.'), lastComma = s.lastIndexOf(',');
+  let dec = null;
+  if(lastDot>=0 && lastComma>=0) dec = lastDot>lastComma ? '.' : ',';
+  else if(lastDot>=0 || lastComma>=0){
+    const sep = lastComma>=0 ? ',' : '.';
+    const idx = s.lastIndexOf(sep);
+    const after = s.length-idx-1, before = s.slice(0,idx);
+    const count = s.split(sep).length-1;
+    if(count>1) dec = null;
+    else if(sep==='.' && after===3 && before!=='0' && before.length<=3) dec = null; // 1.234 = Tausender
+    else dec = sep;
+  }
+  if(!dec) return null;
+  const i = s.lastIndexOf(dec);
+  const num = parseFloat(s.slice(0,i).replace(/[.,]/g,'') + '.' + s.slice(i+1));
+  return (isFinite(num) && num>0) ? num : null;
+}
+function ocrWords(data){
+  let raw = Array.isArray(data.words) && data.words.length ? data.words : null;
+  if(!raw && Array.isArray(data.lines)) raw = data.lines.flatMap(l=>l.words||[]);
+  if(!raw || !raw.length) throw new Error('Es konnte kein Text im Bild erkannt werden.');
+  return raw.filter(w=>w && w.bbox && String(w.text||'').trim()).map(w=>({
+    text:String(w.text).trim(), x0:w.bbox.x0, y0:w.bbox.y0, x1:w.bbox.x1, y1:w.bbox.y1
+  })).map(w=>({...w, cx:(w.x0+w.x1)/2, cy:(w.y0+w.y1)/2, h:Math.max(w.y1-w.y0, 8), n:ocrNorm(w.text)}));
+}
+// Ordnet erkannte Kurse den gehaltenen Wertpapieren zu (Position des Namens/Kürzels ↔ nächstgelegene Zahl rechts davon)
+function matchScreenshot(data, heldSecs){
+  const words = ocrWords(data);
+  const cands = [];
+  words.forEach(w=>{
+    if(/[%+\-−–]/.test(w.text)) return;                 // Veränderungswerte ausschließen
+    const pctNear = words.some(o=>o!==w && o.text.includes('%') && Math.abs(o.cy-w.cy)<w.h*0.6 && o.x0>=w.x1-2 && o.x0-w.x1<w.h*2);
+    if(pctNear) return;
+    const v = parsePriceToken(w.text);
+    if(v!=null) cands.push({...w, value:v});
+  });
+  const anchors = [];
+  heldSecs.forEach(sec=>{
+    const extra = ocrNameTokens(sec).slice(1);
+    let best = null;
+    ocrKeys(sec).forEach(key=>{
+      words.forEach(w=>{
+        const hit = w.n===key.k || (key.k.length>=5 && w.n.startsWith(key.k));
+        if(!hit) return;
+        const near = words.filter(o=>o!==w && Math.abs(o.cy-w.cy) < w.h*1.8);
+        const bonus = extra.filter(t=>near.some(o=>o.n===t || (t.length>=5 && o.n.startsWith(t)))).length;
+        const score = key.w + 0.6*bonus;
+        if(!best || score>best.score) best = {sec, w, score};
+      });
+    });
+    if(best) anchors.push(best);
+  });
+  const options = [];
+  anchors.forEach(a=>{
+    cands.forEach(c=>{
+      if(c.x0 < a.w.x1 - a.w.h*0.5) return;              // Kurs muss rechts vom Namen stehen
+      const dy = Math.abs(c.cy - a.w.cy);
+      if(dy > a.w.h*4) return;
+      options.push({sec:a.sec, a:a.w, c, dy});
+    });
+  });
+  options.sort((x,y)=>x.dy-y.dy);
+  const usedSec = new Set(), usedC = new Set(), assigned = {};
+  options.forEach(o=>{
+    if(usedSec.has(o.sec.isin) || usedC.has(o.c)) return;
+    usedSec.add(o.sec.isin); usedC.add(o.c);
+    assigned[o.sec.isin] = { price:o.c.value, conf:(o.dy<=o.a.h*2.2 ? 'ok' : 'low'), snippet:o.a.text+' → '+o.c.text };
+  });
+  return assigned;
+}
+/*OCR-END*/
+
+let ocrLibPromise = null;
+function loadTesseract(){
+  if(window.Tesseract) return Promise.resolve(window.Tesseract);
+  if(!ocrLibPromise){
+    ocrLibPromise = new Promise((resolve,reject)=>{
+      const s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+      s.onload = ()=>resolve(window.Tesseract);
+      s.onerror = ()=>{ ocrLibPromise = null; reject(new Error('Texterkennung konnte nicht geladen werden (Internetverbindung prüfen).')); };
+      document.head.appendChild(s);
+    });
+  }
+  return ocrLibPromise;
+}
+// Bild für die Texterkennung aufbereiten: Graustufen, bei dunklem Hintergrund invertieren, kleine Bilder vergrößern
+async function prepareImageForOcr(file){
+  const bmp = await createImageBitmap(file);
+  let scale = bmp.width < 900 ? 2 : (bmp.width > 2400 ? 2000/bmp.width : 1);
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width*scale); c.height = Math.round(bmp.height*scale);
+  const ctx = c.getContext('2d');
+  ctx.drawImage(bmp, 0, 0, c.width, c.height);
+  const img = ctx.getImageData(0, 0, c.width, c.height), d = img.data;
+  let sum = 0;
+  for(let i=0; i<d.length; i+=4){ const g = 0.299*d[i] + 0.587*d[i+1] + 0.114*d[i+2]; d[i]=d[i+1]=d[i+2]=g; sum += g; }
+  if(sum/(d.length/4) < 110){ for(let i=0; i<d.length; i+=4){ const v = 255-d[i]; d[i]=d[i+1]=d[i+2]=v; } }
+  ctx.putImageData(img, 0, 0);
+  return c;
+}
+let screenshotHeld = [];
+async function handleScreenshotFile(file){
+  const status = document.getElementById('priceStatusText');
+  document.getElementById('screenshotPreviewCard').style.display = 'none';
+  try{
+    status.textContent = 'Lade Texterkennung (beim ersten Mal ca. 10–20 Sekunden)…';
+    const T = await loadTesseract();
+    status.textContent = 'Bereite Bild vor…';
+    const canvas = await prepareImageForOcr(file);
+    const worker = await T.createWorker('eng', 1, { logger: m=>{
+      if(m.status==='recognizing text') status.textContent = 'Lese Text… ' + Math.round((m.progress||0)*100) + ' %';
+      else if(m.status) status.textContent = 'Texterkennung: ' + m.status + '…';
+    }});
+    await worker.setParameters({ tessedit_pageseg_mode: '11' });
+    const { data } = await worker.recognize(canvas);
+    await worker.terminate();
+    const pos = computePositions();
+    screenshotHeld = Object.values(pos).filter(p=>p.shares>1e-9).map(p=>secByIsin(p.isin)).filter(Boolean)
+      .sort((a,b)=>a.name.localeCompare(b.name));
+    const assigned = matchScreenshot(data, screenshotHeld);
+    renderScreenshotReview(assigned, data.text||'');
+    const n = Object.keys(assigned).length;
+    status.textContent = n + ' von ' + screenshotHeld.length + ' Wertpapieren erkannt – bitte Werte prüfen.';
+  }catch(e){
+    status.textContent = '❌ ' + e.message;
+    console.error(e);
+  }
+}
+function renderScreenshotReview(assigned, rawText){
+  document.getElementById('screenshotResults').innerHTML = screenshotHeld.map(sec=>{
+    const a = assigned[sec.isin];
+    const old = state.prices[sec.isin]?.price;
+    const fx = OCR_FX_PREFIXES.has(String(sec.isin||'').slice(0,2)) ? ' <span class="pricebadge">Währung prüfen</span>' : '';
+    const st = a ? (a.conf==='ok' ? 'erkannt' : '⚠️ unsicher – bitte prüfen') : 'nicht erkannt – ggf. manuell eintragen';
+    return `<div class="ssrow">
+      <input type="checkbox" class="ssCheck" data-isin="${sec.isin}" ${a?'checked':''}>
+      <div><strong>${sec.name}</strong>${fx}<br><span class="small muted">${st}${a?' · „'+a.snippet+'“':''}${old?' · bisher '+fmtEUR(old):''}</span></div>
+      <input type="number" step="any" class="ssPrice" data-isin="${sec.isin}" value="${a?a.price:''}" placeholder="Kurs €">
+    </div>`;
+  }).join('') || '<div class="small muted">Keine Wertpapiere im Bestand.</div>';
+  document.getElementById('screenshotRaw').textContent = rawText;
+  document.querySelectorAll('.ssPrice').forEach(inp=>inp.addEventListener('input', ()=>{
+    const cb = document.querySelector('.ssCheck[data-isin="'+inp.dataset.isin+'"]');
+    if(cb) cb.checked = parseFloat(inp.value) > 0;
+  }));
+  document.getElementById('screenshotPreviewCard').style.display = 'block';
+}
+async function applyScreenshotPrices(){
+  const btn = document.getElementById('screenshotConfirmBtn');
+  btn.disabled = true; btn.textContent = 'Speichere…';
+  let saved = 0;
+  try{
+    for(const cb of document.querySelectorAll('.ssCheck')){
+      if(!cb.checked) continue;
+      const isin = cb.dataset.isin;
+      const v = parseFloat(document.querySelector('.ssPrice[data-isin="'+isin+'"]').value);
+      if(!(v>0)) continue;
+      const at = Date.now();
+      await db.collection(COL_SEC).doc(isin).update({lastPrice:v, lastPriceSource:'screenshot', lastPriceAt:at});
+      state.prices[isin] = {price:v, source:'screenshot', at};
+      const sec = secByIsin(isin); if(sec){ sec.lastPrice=v; sec.lastPriceSource='screenshot'; sec.lastPriceAt=at; }
+      saved++;
+    }
+    document.getElementById('screenshotPreviewCard').style.display = 'none';
+    document.getElementById('priceStatusText').textContent = saved + ' Kurs' + (saved===1?'':'e') + ' aus Screenshot übernommen.';
+    renderAll();
+  }catch(e){
+    document.getElementById('priceStatusText').textContent = '❌ Speichern fehlgeschlagen: ' + e.message;
+  }
+  btn.disabled = false; btn.textContent = 'Ausgewählte Kurse übernehmen';
+}
+document.getElementById('screenshotBtn').addEventListener('click', ()=>document.getElementById('screenshotInput').click());
+document.getElementById('screenshotInput').addEventListener('change', e=>{ const f = e.target.files[0]; e.target.value = ''; if(f) handleScreenshotFile(f); });
+document.getElementById('screenshotCancelBtn').addEventListener('click', ()=>{ document.getElementById('screenshotPreviewCard').style.display = 'none'; });
+document.getElementById('screenshotConfirmBtn').addEventListener('click', applyScreenshotPrices);
 
 /* ---------- Edit existing security (name, symbol, WKN, Art) ---------- */
 function openSecurityEdit(isin){
